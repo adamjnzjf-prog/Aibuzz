@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AiBuzz — Demo Simulasi</title>
+
+  <!-- NOTE: Uses CDN (internet required) -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script>
+    // tailwind config placeholder
+    tailwind = { config: { theme: { extend: {} } } }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    html,body { height:100%; background: #f8fafc; margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial; }
+  </style>
+</head>
+<body class="min-h-screen text-slate-900">
+  <div id="root"></div>
+
+  <!-- Demo React app (BABEL) -->
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+    // Plans config
+    const PLANS = [
+      { id: "7d", label: "7 Hari", days: 7, dailyRate: 0.0135, min: 10, max: 3000 },
+      { id: "30d", label: "30 Hari", days: 30, dailyRate: 0.022, min: 10, max: 3000 },
+      { id: "365d", label: "365 Hari", days: 365, dailyRate: 0.0278, min: 100, max: 3000 },
+    ];
+
+    const STORAGE_KEY = "aibuzz-demo-standalone-v1";
+    const uid = () => Math.random().toString(36).slice(2,8).toUpperCase();
+    const format = n => Number(n).toLocaleString(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
+
+    function App() {
+      const [refCode, setRefCode] = useState(() => localStorage.getItem("aibuzz-refcode") || `AIB-${uid()}`);
+      const [plan, setPlan] = useState("7d");
+      const [amount, setAmount] = useState(100);
+      const [positions, setPositions] = useState([]);
+      const [referrals, setReferrals] = useState([]);
+      const [simDay, setSimDay] = useState(0);
+
+      useEffect(() => {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const s = JSON.parse(raw);
+            if (Array.isArray(s.positions)) setPositions(s.positions);
+            if (Array.isArray(s.referrals)) setReferrals(s.referrals);
+            if (typeof s.simDay === "number") setSimDay(s.simDay);
+            if (s.refCode) setRefCode(s.refCode);
+          }
+        } catch(e) {}
+      }, []);
+
+      useEffect(() => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ positions, referrals, simDay, refCode }));
+        localStorage.setItem("aibuzz-refcode", refCode);
+      }, [positions, referrals, simDay, refCode]);
+
+      const selectedPlan = useMemo(() => PLANS.find(p => p.id === plan), [plan]);
+
+      const investDisabledReason = useMemo(() => {
+        const amt = Number(amount);
+        if (isNaN(amt) || amt <= 0) return "Masukkan amaun yang sah.";
+        if (amt < selectedPlan.min) return `Minimum untuk plan ini ialah ${selectedPlan.min} USDT.`;
+        if (amt > selectedPlan.max) return `Maximum untuk plan ini ialah ${selectedPlan.max} USDT.`;
+        return "";
+      }, [amount, selectedPlan]);
+
+      function handleInvest() {
+        if (investDisabledReason) return;
+        const pos = { id: uid(), planId: plan, amount: Number(amount), startDay: simDay };
+        setPositions(prev => [pos, ...prev]);
+      }
+
+      function resetAll() {
+        setPositions([]);
+        setReferrals([]);
+        setSimDay(0);
+        const newRef = `AIB-${uid()}`;
+        setRefCode(newRef);
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.setItem("aibuzz-refcode", newRef);
+      }
+
+      function addReferral(refAmount, refPlanId) {
+        const p = PLANS.find(x => x.id === refPlanId);
+        const amt = Number(refAmount);
+        if (!p || isNaN(amt) || amt <= 0) return { ok:false, msg: "Amaun/plan tak sah." };
+        if (amt < p.min) return { ok:false, msg: `Minimum ${p.min} USDT untuk plan ${p.label}.` };
+        if (amt > p.max) return { ok:false, msg: `Maximum ${p.max} USDT untuk plan ${p.label}.` };
+        const r = { id: uid(), planId: refPlanId, amount: amt, startDay: simDay };
+        setReferrals(prev => [r, ...prev]);
+        return { ok:true };
+      }
+
+      function accruePosition(pos) {
+        const p = PLANS.find(x => x.id === pos.planId);
+        const daysActive = Math.max(0, Math.min(simDay - pos.startDay, p.days));
+        const earnings = pos.amount * p.dailyRate * daysActive;
+        const principalReturned = (simDay - pos.startDay) >= p.days;
+        return { daysActive, earnings, principalReturned, plan: p };
+      }
+
+      function accrueReferral(ref) {
+        const p = PLANS.find(x => x.id === ref.planId);
+        const daysActive = Math.max(0, Math.min(simDay - ref.startDay, p.days));
+        const dailyBonus = ref.amount * 0.009 * daysActive;
+        const upfront = (simDay >= ref.startDay) ? ref.amount * 0.10 : 0;
+        return { daysActive, dailyBonus, upfront, total: dailyBonus + upfront, plan: p };
+      }
+
+      const portfolio = useMemo(() => {
+        const posStats = positions.map(pos => ({ pos, ...accruePosition(pos) }));
+        const totalPrincipal = positions.reduce((s, x) => s + x.amount, 0);
+        const totalEarnings = posStats.reduce((s, x) => s + x.earnings, 0);
+        const principalReturned = posStats.reduce((s, x) => s + (x.principalReturned ? x.pos.amount : 0), 0);
+
+        const refStats = referrals.map(r => ({ r, ...accrueReferral(r) }));
+        const refUpfront = refStats.reduce((s, x) => s + x.upfront, 0);
+        const refDaily = refStats.reduce((s, x) => s + x.dailyBonus, 0);
+
+        const balance = totalEarnings + refUpfront + refDaily;
+        return { posStats, totalPrincipal, totalEarnings, principalReturned, refStats, refUpfront, refDaily, balance };
+      }, [positions, referrals, simDay]);
+
+      return (
+        <div className="max-w-6xl mx-auto px-4 py-8">
+          <header className="mb-8">
+            <div className="flex items-center gap-3 mb-2">
+              <div className="h-10 w-10 rounded-2xl bg-slate-900 text-white grid place-items-center font-bold">AI</div>
+              <h1 className="text-3xl md:text-4xl font-bold tracking-tight">AiBuzz <span className="text-slate-500 text-xl">(Demo Simulasi)</span></h1>
+            </div>
+            <p className="text-slate-600">
+              Minimum Invest: <b>10 USDT</b> · Maximum Invest: <b>3000 USDT</b> · 365 Hari perlukan <b>≥ 100 USDT</b>.
+              Referral: <b>10%</b> sekali gus + <b>0.9%/hari</b>.
+            </p>
+          </header>
+
+          <!-- KPI cards -->
+          <section className="grid md:grid-cols-3 gap-4 mb-8">
+            <Card title="Baki (Simulasi)" value={`${format(portfolio.balance)} USDT`} subtitle="Termasuk bonus referral & keuntungan harian" />
+            <Card title="Jumlah Principal" value={`${format(portfolio.totalPrincipal)} USDT`} subtitle="Principal dipulangkan selepas tempoh plan tamat" />
+            <Card title="Referral Bonus" value={`${format(portfolio.refUpfront + portfolio.refDaily)} USDT`} subtitle={`${format(portfolio.refUpfront)} upfront · ${format(portfolio.refDaily)} harian`} />
+          </section>
+
+          <!-- Invest / Referral / Sim tabs -->
+          <section className="bg-white rounded-2xl shadow-sm border p-5 mb-8">
+            <Tabs>
+              <Tab label="Invest">
+                <div className="grid md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="text-sm text-slate-600">Pilih Plan</label>
+                    <select className="mt-1 w-full border rounded-xl px-3 py-2" value={plan} onChange={e => setPlan(e.target.value)}>
+                      {PLANS.map(p => (<option key={p.id} value={p.id}>{p.label} · {(p.dailyRate*100).toFixed(2)}%/hari</option>))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-sm text-slate-600">Amaun (USDT)</label>
+                    <input type="number" className="mt-1 w-full border rounded-xl px-3 py-2" value={amount} onChange={e => setAmount(e.target.value)} min={selectedPlan.min} max={selectedPlan.max}/>
+                    <div className="text-xs text-slate-500 mt-1">Min {selectedPlan.min} · Max {selectedPlan.max}</div>
+                  </div>
+                  <div className="flex items-end">
+                    <button className={"w-full rounded-2xl px-4 py-2 text-white " + (investDisabledReason ? "bg-slate-400" : "bg-slate-900 hover:bg-black")} onClick={handleInvest} disabled={!!investDisabledReason}>
+                      Buka Position
+                    </button>
+                  </div>
+                </div>
+                {investDisabledReason && <div className="mt-3 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">{investDisabledReason}</div>}
+              </Tab>
+
+              <Tab label="Referral">
+                <div className="grid md:grid-cols-2 gap-6">
+                  <div>
+                    <div className="text-sm text-slate-600 mb-2">Referral Code Anda</div>
+                    <div className="flex items-center gap-2">
+                      <div className="px-3 py-2 bg-slate-100 rounded-xl font-mono text-sm">{refCode}</div>
+                      <button className="rounded-xl px-3 py-2 border" onClick={() => { navigator.clipboard.writeText(refCode); }}>
+                        Salin
+                      </button>
+                    </div>
+                    <div className="text-xs text-slate-500 mt-2">Bonus: 10% sekali gus + 0.9%/hari dari amaun downline sepanjang tempoh plan mereka.</div>
+                  </div>
+                  <AddReferralForm onAdd={addReferral}/>
+                </div>
+              </Tab>
+
+              <Tab label="Simulasi Masa">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm text-slate-600">Hari berlalu: <b>{simDay} hari</b></div>
+                    <button className="rounded-xl px-3 py-2 border" onClick={() => setSimDay(0)}>Reset Hari</button>
+                  </div>
+                  <input type="range" min="0" max="365" value={simDay} onChange={e => setSimDay(Number(e.target.value))} className="w-full"/>
+                  <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                    <div className="h-2 bg-slate-900" style={{ width: (simDay/365*100) + "%" }}></div>
+                  </div>
+                  <div className="text-xs text-slate-500">Gerakkan slider untuk lihat perkembangan keuntungan & bonus (sehingga 365 hari).</div>
+                </div>
+              </Tab>
+            </Tabs>
+          </section>
+
+          <!-- Positions & referrals -->
+          <section className="grid lg:grid-cols-2 gap-6 mb-8">
+            <div className="bg-white rounded-2xl shadow-sm border p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="font-semibold">Position Aktif</h3>
+                <span className="text-xs bg-slate-100 rounded px-2 py-1">{positions.length} position</span>
+              </div>
+              <div className="space-y-3">
+                {positions.length === 0 && <EmptyState title="Belum ada position" subtitle="Buka position untuk melihat unjuran keuntungan."/>}
+                {positions.map(pos => {
+                  const s = accruePosition(pos);
+                  const progress = (s.daysActive / s.plan.days) * 100;
+                  return (
+                    <div key={pos.id} className="p-4 rounded-xl border">
+                      <div className="flex items-center justify-between">
+                        <div className="font-medium">{s.plan.label} · {(s.plan.dailyRate*100).toFixed(2)}%/hari</div>
+                        <span className="text-xs bg-slate-100 rounded px-2 py-1">{format(pos.amount)} USDT</span>
+                      </div>
+                      <div className="text-xs text-slate-500">Hari aktif: {s.daysActive}/{s.plan.days}</div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full my-2 overflow-hidden">
+                        <div className="h-2 bg-slate-900" style={{ width: progress + "%" }}></div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-sm">
+                        <div className="p-2 bg-slate-50 rounded-lg">Keuntungan: <b>{format(s.earnings)} USDT</b></div>
+                        <div className="p-2 bg-slate-50 rounded-lg">Principal: <b>{s.principalReturned ? `${format(pos.amount)} USDT (dipulangkan)` : "Belum dipulangkan"}</b></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm border p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="font-semibold">Referral Downline</h3>
+                <span className="text-xs bg-slate-100 rounded px-2 py-1">{referrals.length} user</span>
+              </div>
+              <div className="space-y-3">
+                {referrals.length === 0 && <EmptyState title="Belum ada referral" subtitle="Tambah downline melalui borang di tab Referral."/>}
+                {referrals.map(r => {
+                  const s = accrueReferral(r);
+                  const progress = (s.daysActive / s.plan.days) * 100;
+                  return (
+                    <div key={r.id} className="p-4 rounded-xl border">
+                      <div className="flex items-center justify-between">
+                        <div className="font-medium">{s.plan.label} · Bonus Harian</div>
+                        <span className="text-xs bg-slate-100 rounded px-2 py-1">{format(r.amount)} USDT</span>
+                      </div>
+                      <div className="text-xs text-slate-500">Hari aktif: {s.daysActive}/{s.plan.days}</div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full my-2 overflow-hidden">
+                        <div className="h-2 bg-slate-900" style={{ width: progress + "%" }}></div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-sm">
+                        <div className="p-2 bg-slate-50 rounded-lg">Upfront 10%: <b>{format(s.upfront)} USDT</b></div>
+                        <div className="p-2 bg-slate-50 rounded-lg">Harian 0.9%: <b>{format(s.dailyBonus)} USDT</b></div>
+                        <div className="p-2 bg-slate-50 rounded-lg">Jumlah: <b>{format(s.total)} USDT</b></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          <section className="bg-white rounded-2xl shadow-sm border p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-semibold mb-1">Nota & Penafian</div>
+                <ul className="list-disc ml-5 text-sm text-slate-600 space-y-1">
+                  <li>Aplikasi ini untuk <b>pembelajaran/simulasi</b> sahaja. Tiada wang sebenar, tiada jaminan pulangan.</li>
+                  <li>Kadar pulangan tetap dan sistem referral seperti ini <b>berisiko tinggi</b> dan mungkin <b>melanggar undang-undang</b> jika digunakan untuk kutipan dana awam.</li>
+                  <li>Jika membina sistem sebenar, dapatkan nasihat <b>undang-undang & pematuhan</b> di negara anda.</li>
+                </ul>
+              </div>
+              <div className="flex gap-2">
+                <button className="rounded-xl px-3 py-2 border" onClick={resetAll}>Reset Semua</button>
+              </div>
+            </div>
+          </section>
+
+          <div style={{height:40}}></div>
+        </div>
+      );
+    }
+
+    // Small UI helper components
+    function Card({ title, value, subtitle }) {
+      return (
+        <div className="rounded-2xl shadow-sm border bg-white p-5">
+          <div className="flex items-center justify-between mb-2"><span className="text-slate-500">{title}</span></div>
+          <div className="text-2xl font-semibold">{value}</div>
+          <div className="text-xs text-slate-500">{subtitle}</div>
+        </div>
+      );
+    }
+
+    function EmptyState({ title, subtitle }) {
+      return (
+        <div className="rounded-xl border border-dashed p-6 text-center">
+          <div className="text-slate-700 font-medium">{title}</div>
+          <div className="text-slate-500 text-sm">{subtitle}</div>
+        </div>
+      );
+    }
+
+    function Tabs({ children }) {
+      const [idx, setIdx] = useState(0);
+      return (
+        <div>
+          <div className="grid grid-cols-3 gap-2 mb-4">
+            {React.Children.map(children, (child, i) => (
+              <button className={"rounded-xl px-4 py-2 border " + (i===idx ? "bg-slate-900 text-white border-slate-900" : "bg-white")} onClick={() => setIdx(i)}>
+                {child.props.label}
+              </button>
+            ))}
+          </div>
+          <div>{children[idx]}</div>
+        </div>
+      );
+    }
+    function Tab({ children }) { return <div className="pt-1">{children}</div>; }
+
+    function AddReferralForm({ onAdd }) {
+      const [refPlan, setRefPlan] = useState("7d");
+      const [refAmount, setRefAmount] = useState(100);
+      const [msg, setMsg] = useState("");
+
+      return (
+        <div className="p-4 rounded-2xl border bg-white">
+          <div className="font-semibold mb-3">Tambah Downline (Simulasi)</div>
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-sm text-slate-600">Plan Downline</label>
+              <select className="mt-1 w-full border rounded-xl px-3 py-2" value={refPlan} onChange={e => setRefPlan(e.target.value)}>
+                {PLANS.map(p => (<option key={p.id} value={p.id}>{p.label} · {(p.dailyRate*100).toFixed(2)}%/hari</option>))}
+              </select>
+            </div>
+            <div>
+              <label className="text-sm text-slate-600">Amaun (USDT)</label>
+              <input className="mt-1 w-full border rounded-xl px-3 py-2" type="number" value={refAmount} onChange={e => setRefAmount(e.target.value)} />
+              <div className="text-xs text-slate-500 mt-1">Min 10 · Max 3000 (365D min 100)</div>
+            </div>
+            <div className="flex items-end">
+              <button className="w-full rounded-2xl px-4 py-2 text-white bg-slate-900 hover:bg-black" onClick={() => {
+                const res = onAdd(refAmount, refPlan);
+                if (!res.ok) setMsg(res.msg); else setMsg("Downline ditambah");
+                setTimeout(() => setMsg(""), 1800);
+              }}>Tambah</button>
+            </div>
+          </div>
+          {msg && <div className="mt-3 text-xs text-slate-600">{msg}</div>}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+  </script>
+</body>
+</html>
